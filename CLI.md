@@ -8,7 +8,7 @@
 | `duolane models`                 | List known model IDs, aliases, and sign-in hints                      |
 | `duolane monitor`                | Attach a read-only monitor to a running proxy                         |
 | `duolane codex auth status`      | Check the Codex CLI login                                             |
-| `duolane accounts login [name]`  | Sign in to a named Claude Code profile                                |
+| `duolane accounts login [name]`  | Sign in to `default` or a named Claude Code profile                   |
 | `duolane accounts use [name]`    | Select the profile for the next `duolane claude` launch               |
 | `duolane accounts list`          | Show each profile's account, plan, and usage                          |
 | `duolane accounts remove <name>` | Sign out of a named profile and delete it                             |
@@ -30,7 +30,13 @@ Each alias selects the latest available version in its family from the source
 handling the request. The ChatGPT login uses the local Codex catalog, falling
 back to built-in models for a family not listed there. The API key source uses
 OpenAI's model list, or built-in models before that list is available. Use a
-full model ID to pin a version.
+full model ID to pin a single request, or set `codex.pinVersion` or
+`DUOLANE_CODEX_PIN_VERSION` to pin family aliases to a version, either one
+version for every family (`6.1`) or per family (`{"*": "6.1", "astra": "6.0"}`
+in the file, `6.1,astra=6.0` in the environment). An empty entry (`"luna": ""`
+or `luna=`) leaves one family unpinned. A pin matches every version that starts
+with it, so `6` picks the newest 6.x and `6.0` picks 6.0 only. A family without
+the pinned version stays on its latest model.
 
 `claude-terra`, `claude-sol`, `claude-astra`, and `claude-luna` replace the old
 `anthropic-` aliases. Add `-fast` to a family alias or a full Codex model ID, as
@@ -83,8 +89,7 @@ Click a button or press its key. The line under the buttons shows the result.
 
 Each action asks for confirmation first and runs the matching `duolane accounts`
 command. Sign-in and switch take over the terminal until they end, then return
-to the dashboard; the proxy keeps serving. `default` cannot be signed in again
-or removed here.
+to the dashboard; the proxy keeps serving. `default` cannot be removed here.
 
 An attached monitor stays read-only. It does not show local profile names,
 account emails, or Claude limits, and it runs no action.
@@ -153,22 +158,59 @@ a task ID immediately. `duolane agy status TASK_ID` retrieves updates and the
 stop reason, and once the task finishes, its `result`: the agent's whole reply,
 up to 64 KiB. Pass `--cursor` to fetch updates from the previous `next_cursor`,
 and `--wait-secs N` to wait up to 60 seconds for the next update instead of
-asking again. `duolane agy cancel TASK_ID` requests cancellation. Use
-`send --model MODEL_ID` to select a model that `create` or `resume` shows in
-`model_options`. Pass the option on each turn where you want that model. Without
-it, Antigravity chooses which model to use when it opens the session.
+asking again. `duolane agy wait TASK_ID [--timeout-secs N] [--workspace PATH]`
+waits silently until the task ends, printing nothing while it runs. When the
+task ends, it prints the final reply once as JSON without `events`,
+`next_cursor`, and `truncated`, keeping `status`, `stop_reason`, `result`, and
+`result_truncated`; run `duolane agy status TASK_ID` without `--cursor` to read
+the events. `--timeout-secs` accepts 1 to 86400; without it, `wait` runs until
+the task finishes. An interrupt exits without cancelling the task.
+`duolane agy cancel TASK_ID` requests cancellation. Use `send --model MODEL_ID`
+to select a model that `create` or `resume` shows in `model_options`. Pass the
+option on each turn where you want that model. Without it, Antigravity chooses
+which model to use when it opens the session. Use `send --effort LEVEL` with a
+requested reasoning level. `effort_options` describes the session's current
+model. After selecting the turn's model, the bridge uses the exact level if
+available or the highest available level no greater than it in
+`low < medium < high < xhigh < max`. For example, `xhigh` becomes `high` on
+Carbon. Unknown unoffered levels and requests below every available level fail.
+Status reports actual `effort` and adds `requested_effort` when lowered. Without
+`--effort`, the session keeps its current level.
+
+A recognized standalone Antigravity quota notice ends as `failed` with
+`stop_reason: quota_exhausted`; `wait` exits 1. The result retains the notice.
+The bridge does not retry or switch models automatically.
+
+| `wait` exit code | Meaning                                                                                                                                                                                                              |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`              | The task completed.                                                                                                                                                                                                  |
+| `1`              | The task ended as `cancelled`, `timed_out`, `failed`, or `cancellation_unconfirmed`. Standard error stays empty.                                                                                                     |
+| `2`              | The command failed: an argument, the workspace, the state directory, the bridge, an unknown task, an invalid reply, a deadline before the task was confirmed, or writing the output. Standard error names the cause. |
+| `124`            | The `--timeout-secs` deadline passed after the task was confirmed running. Standard error says so.                                                                                                                   |
+
+If a client (`duolane agy` or the MCP adapter) sends a request the running
+bridge does not understand, the client reports which side to restart:
+
+| Bridge and client versions | Message                                                                                                              |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| Bridge `X` older than `Y`  | `the running bridge is version X and this client is Y; restart duolane agy serve`                                    |
+| Bridge `X` newer than `Y`  | `this client is version Y and the running bridge is X; restart this client, or run /mcp in Claude Code to reconnect` |
+| Equal or not ordered       | `the running bridge and this client are different builds; restart duolane agy serve and this client`                 |
+| Older bridge without `X`   | `the running bridge does not understand this request; restart duolane agy serve`                                     |
 
 In Claude Code, call `agy_list_sessions` or `agy_create_session`, then
-`agy_send_message` with the exact Antigravity session ID. Its optional `model`
-field takes an exact ID from `model_options`. Get the options from
-`agy_create_session` for a new session or `agy_get_session` for a saved one.
-Continue other work while the task runs. `agy_get_status` returns updates and a
-cursor for the next read; pass `wait_secs` to wait for progress, and read
-`result` when the task finishes. `agy_cancel` takes the task ID returned by
-`agy_send_message`. `agy_send_review`, and `duolane agy send --review-turn` in a
-terminal, send a review turn: Antigravity cannot change files or run commands
-through a permission request in that turn, but it is not a sandbox, and actions
-your Antigravity settings allow without asking still run. Switching Claude Code
+`agy_send_message` or `agy_send_review` with the exact Antigravity session ID.
+The optional `model` field takes an exact ID from `model_options`, and the
+optional `effort` field requests a level negotiated as described above. Get the
+current model's options from `agy_create_session` for a new session or
+`agy_get_session` for a saved one. Continue other work while the task runs.
+`agy_get_status` returns updates and a cursor for the next read; pass
+`wait_secs` to wait for progress, and read `result` when the task finishes.
+`agy_cancel` takes the task ID returned by `agy_send_message`.
+`agy_send_review`, and `duolane agy send --review-turn` in a terminal, send a
+review turn: Antigravity cannot change files or run commands through a
+permission request in that turn, but it is not a sandbox, and actions your
+Antigravity settings allow without asking still run. Switching Claude Code
 models keeps the same tools and Antigravity session ID.
 
 ### Working with Antigravity from Claude Code
@@ -203,12 +245,16 @@ press `Enter` to allow once, or `Esc` to reject. In that mode unreviewed
 requests are denied, and a bridge without a terminal denies every request. The
 bridge runs up to 50 `agy` processes at once across all projects. Press `q` to
 stop the bridge. If tasks are running it asks for `y` first, then cancels them.
-Antigravity applies its own permission rules, sandbox availability, and
-[plan limits](https://antigravity.google/docs/plans/).
+The screen also takes the mouse: click a task to open its details, click a
+project to filter by it, click an action hint in the footer to use its key, and
+drag the top border of the live drawer to resize it. A permission request is
+answered only from the keyboard. Antigravity applies its own permission rules,
+sandbox availability, and [plan limits](https://antigravity.google/docs/plans/).
 [Gemini 4 Neon](https://antigravity.google/docs/models/#gemini-4-neon) is
 available on Google AI Ultra, eligible Google AI Pro plans and trials, and
-Gemini Enterprise. Model availability, rate limits, and overage credits follow
-the Antigravity account and CLI settings. The bridge reuses Antigravity's cached
+Gemini Enterprise; Claude models need a paid Google AI Pro, Ultra, or Enterprise
+plan. Model availability, rate limits, and overage credits follow the
+Antigravity account and CLI settings. The bridge reuses Antigravity's cached
 login and passes Google ADC settings for configured enterprise accounts. API
 keys in the parent environment are excluded. Google documents ACP for editors
 and [limits third-party service access](https://antigravity.google/terms/). Use
