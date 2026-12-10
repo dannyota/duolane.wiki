@@ -16,9 +16,14 @@
 ## Unsafe directory permissions
 
 On Unix, `duolane serve --intercept` and `duolane claude` reject config paths
-that other users can write to, except safe sticky parents such as `/tmp`.
-Version 0.6.1 could create its own config directory with mode `0775` under
-`umask 0002`.
+that another group or other users can write to, except safe sticky parents such
+as `/tmp`. A directory that version 0.6.1 created with mode `0775` under
+`umask 0002` now fails only where mode `0700` is required.
+
+Group write is accepted when you own the path and its group is your own primary
+group, so the `0775` and `0664` paths that Ubuntu's default `umask 0002` creates
+are fine. The `go-w` advice below applies only to write access by another group
+or by others.
 
 Remove group and other write permissions from the reported directory only if you
 own it and it is meant to be private: `chmod -- go-w <directory>`. If the error
@@ -27,6 +32,11 @@ is shared, set `DUOLANE_CONFIG_DIR` to a private location with safe parents and
 use that same setting for the server and launcher. Do not change permissions
 recursively. On Linux, `namei -l` shows each component's permissions if an older
 release does not name the rejected path.
+
+If an error says a directory you own lacks owner access, for example mode `0555`
+on `~/.config/duolane`, and it is meant to be private, restore it with
+`chmod -- u+rwx <directory>`. duolane does not change the mode itself. Older
+releases reported this only as `Permission denied (os error 13)`.
 
 See [Connections](Connections.md) for mode setup and
 [Configuration](Configuration.md) for paths and ports. Attach the monitor with
